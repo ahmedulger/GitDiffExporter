@@ -13,6 +13,8 @@ from tkinter import filedialog, messagebox, ttk
 APP_TITLE = "Git Diff Exporter"
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 SETTINGS_FILE = APP_DIR / "git_diff_exporter_settings.json"
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
+ICON_FILE = BUNDLE_DIR / "git_diff_exporter.ico"
 
 COLORS = {
     "bg": "#101820",
@@ -25,10 +27,10 @@ COLORS = {
     "accent_hover": "#5eead4",
     "danger": "#fb7185",
     "warning": "#fbbf24",
-    "added": "#38bdf8",
+    "added": "#4ade80",
     "deleted": "#fb7185",
-    "modified": "#fbbf24",
-    "renamed": "#c084fc",
+    "modified": "#38bdf8",
+    "renamed": "#fb923c",
 }
 
 
@@ -36,6 +38,8 @@ class GitDiffExporter(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_TITLE)
+        if ICON_FILE.exists():
+            self.iconbitmap(str(ICON_FILE))
         self.geometry("1120x720")
         self.minsize(900, 600)
         self.configure(bg=COLORS["bg"])
@@ -45,7 +49,6 @@ class GitDiffExporter(tk.Tk):
         self.selected_paths = set()
         self.branch_values = []
         self.all_selected_var = tk.BooleanVar(value=True)
-        self.show_console_var = tk.BooleanVar(value=False)
         self.log_queue = queue.Queue()
         self.detect_thread = None
         self._build_styles()
@@ -84,8 +87,10 @@ class GitDiffExporter(tk.Tk):
         ttk.Label(header, text="Diff Exporter", style="Title.TLabel").pack(anchor="w")
         ttk.Label(header, text="Branch farklarını seçtiğiniz klasöre düzenli ve güvenli biçimde taşıyın.", style="Muted.TLabel").pack(anchor="w", pady=(3, 0))
 
-        body = ttk.Frame(self)
-        body.pack(fill="both", expand=True, padx=28, pady=(0, 20))
+        work_area = ttk.PanedWindow(self, orient="vertical")
+        work_area.pack(fill="both", expand=True, padx=28, pady=(0, 20))
+        body = ttk.Frame(work_area)
+        work_area.add(body, weight=4)
         body.columnconfigure(0, weight=0, minsize=270)
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
@@ -127,7 +132,6 @@ class GitDiffExporter(tk.Tk):
         actions.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(15, 14))
         ttk.Button(actions, text="↻  Farkları tespit et", style="Accent.TButton", command=self._detect_diff).pack(side="left")
         ttk.Button(actions, text="⇩  Farkları diske yaz", command=self._export_diff).pack(side="left", padx=8)
-        ttk.Checkbutton(actions, text="Git konsolunu göster", variable=self.show_console_var, command=self._save_settings).pack(side="left", padx=(8, 0))
         ttk.Button(actions, text="Ayarları export et", command=self._export_settings).pack(side="right")
 
         result_frame = ttk.Frame(content, style="Panel.TFrame")
@@ -159,10 +163,17 @@ class GitDiffExporter(tk.Tk):
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.tree.configure(yscrollcommand=scrollbar.set)
 
-        log_panel = ttk.Frame(self, style="Panel.TFrame", padding=(20, 12, 20, 16))
-        log_panel.pack(fill="both", expand=False, padx=28, pady=(0, 20))
-        ttk.Label(log_panel, text="İŞLEM LOGLARI", style="Section.TLabel").pack(anchor="w")
+        log_panel = ttk.Frame(work_area, style="Panel.TFrame", padding=(20, 12, 20, 16))
+        work_area.add(log_panel, weight=1)
+        log_header = ttk.Frame(log_panel, style="Panel.TFrame")
+        log_header.pack(fill="x")
+        ttk.Label(log_header, text="İŞLEM LOGLARI", style="Section.TLabel").pack(side="left")
+        ttk.Button(log_header, text="Konsolu temizle", command=self._clear_console).pack(side="right")
         self.log_text = tk.Text(log_panel, height=7, bg="#0b1218", fg="#b8cbd0", insertbackground=COLORS["text"], relief="flat", font=("Consolas", 9), wrap="word")
+        self.log_text.tag_configure("command", foreground=COLORS["accent_hover"])
+        self.log_text.tag_configure("error", foreground=COLORS["danger"])
+        self.log_text.tag_configure("warning", foreground=COLORS["warning"])
+        self.log_text.tag_configure("success", foreground=COLORS["added"])
         self.log_text.pack(fill="both", expand=True, pady=(7, 0))
 
     def _default_config(self, path):
@@ -173,7 +184,6 @@ class GitDiffExporter(tk.Tk):
             data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
             self.repo_configs = data.get("repos", [])
             self.target_var.set(data.get("target_folder", ""))
-            self.show_console_var.set(bool(data.get("show_console", False)))
         except (OSError, json.JSONDecodeError):
             self.repo_configs = []
         for config in self.repo_configs:
@@ -184,7 +194,7 @@ class GitDiffExporter(tk.Tk):
         self._log("Ayarlar yüklendi: " + str(SETTINGS_FILE))
 
     def _save_settings(self, path=SETTINGS_FILE):
-        payload = {"target_folder": self.target_var.get().strip(), "show_console": self.show_console_var.get(), "repos": self.repo_configs, "exported_at": datetime.now().isoformat(timespec="seconds")}
+        payload = {"target_folder": self.target_var.get().strip(), "repos": self.repo_configs, "exported_at": datetime.now().isoformat(timespec="seconds")}
         Path(path).write_text(json.dumps(payload, ensure_ascii=True, indent=2), encoding="utf-8")
 
     def _export_settings(self):
@@ -264,15 +274,32 @@ class GitDiffExporter(tk.Tk):
         try:
             result = self._run_git(repo, args, text=True)
             return result.stdout.strip().splitlines()
-        except (OSError, subprocess.CalledProcessError):
+        except (OSError, subprocess.CalledProcessError) as exc:
+            self._log("Git komutu başarısız: " + str(exc), "error")
             return []
 
     def _run_git(self, repo, args, **kwargs):
         kwargs.setdefault("capture_output", True)
         kwargs.setdefault("check", True)
-        if os.name == "nt" and not self.show_console_var.get():
+        command = "git " + " ".join(self._quote_command_arg(arg) for arg in args)
+        self._log(f"$ {command}", "command")
+        if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        return subprocess.run(["git", *args], cwd=repo, **kwargs)
+        result = subprocess.run(["git", *args], cwd=repo, **kwargs)
+        if result.stdout:
+            output = result.stdout.decode("utf-8", errors="replace") if isinstance(result.stdout, bytes) else result.stdout
+            for line in output.strip().splitlines():
+                self._log(line, "success")
+        if result.stderr:
+            error = result.stderr.decode("utf-8", errors="replace") if isinstance(result.stderr, bytes) else result.stderr
+            self._log(error.strip(), "error")
+        return result
+
+    def _quote_command_arg(self, value):
+        value = str(value)
+        if any(char.isspace() for char in value) or '"' in value:
+            return '"' + value.replace('"', '\\"') + '"'
+        return value
 
     def _detect_diff(self):
         if self.active_index is None:
@@ -288,13 +315,13 @@ class GitDiffExporter(tk.Tk):
         self.repo_configs[self.active_index]["target_branch"] = target
         self._save_settings()
         self.summary_label.config(text="Farklar tespit ediliyor...")
-        self._log(f"Diff başlatıldı: {target}...HEAD")
+        self._log(f"Diff başlatıldı: {target} çalışma ağacına karşı")
         self.detect_thread = threading.Thread(target=self._detect_worker, args=(repo, target), daemon=True)
         self.detect_thread.start()
 
     def _detect_worker(self, repo, target):
         try:
-            result = self._run_git(repo, ["diff", "--name-status", "--find-renames", "-z", f"{target}...HEAD"], text=False)
+            result = self._run_git(repo, ["diff", "--name-status", "--find-renames", "-z", target, "--"], text=False)
             items = []
             fields = result.stdout.decode("utf-8", errors="replace").split("\0")
             field_index = 0
@@ -303,15 +330,25 @@ class GitDiffExporter(tk.Tk):
                 field_index += 1
                 if not status:
                     continue
+                if "\t" in status:
+                    status, path = status.split("\t", 1)
+                    items.append((status, path))
+                    continue
                 path = fields[field_index]
                 field_index += 1
                 if status.startswith(("R", "C")) and field_index < len(fields):
                     path = fields[field_index]
                     field_index += 1
                 items.append((status, path))
+            for status, path in items:
+                self._log(f"{status}\t{path}", "success")
             self.after(0, self._show_diff, items, None)
-        except subprocess.CalledProcessError as exc:
-            self.after(0, self._show_diff, [], exc.stderr.strip() or "git diff başarısız oldu")
+        except (OSError, subprocess.CalledProcessError) as exc:
+            error = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else str(exc)
+            if isinstance(error, bytes):
+                error = error.decode("utf-8", errors="replace")
+            error = error.strip() or "git diff başarısız oldu"
+            self.after(0, self._show_diff, [], error)
 
     def _show_diff(self, items, error):
         self.diff_items = items
@@ -411,13 +448,17 @@ class GitDiffExporter(tk.Tk):
             self._log("HATA: Export başarısız: " + str(exc))
             messagebox.showerror("Export hatası", str(exc))
 
-    def _log(self, message):
-        self.log_queue.put(f"[{datetime.now():%H:%M:%S}] {message}")
+    def _clear_console(self):
+        self.log_text.delete("1.0", "end")
+
+    def _log(self, message, level="info"):
+        self.log_queue.put((f"[{datetime.now():%H:%M:%S}] {message}\n", level))
 
     def _drain_logs(self):
         try:
             while True:
-                self.log_text.insert("end", self.log_queue.get_nowait() + "\n")
+                message, level = self.log_queue.get_nowait()
+                self.log_text.insert("end", message, level)
                 self.log_text.see("end")
         except queue.Empty:
             pass
