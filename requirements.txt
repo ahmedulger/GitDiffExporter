@@ -1,0 +1,2 @@
+# The application uses Python's standard library only.
+pyinstaller>=6.0
